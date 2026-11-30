@@ -6,8 +6,9 @@ An unofficial Codex skill and `UserPromptSubmit` hook that prevents accidental
 DeepSeek API usage during peak-price hours.
 
 The guard runs locally before the model request. During a peak window, Codex
-shows a confirmation dialog before continuing. Choosing **No**, or closing the
-dialog, cancels the request without sending it to DeepSeek.
+shows a confirmation dialog with **Continue** and **Cancel** buttons. Choosing
+Cancel, closing the dialog, or allowing it to time out stops the request without
+sending it to DeepSeek. Only an explicit Continue choice reaches the model.
 
 ## Features
 
@@ -17,7 +18,10 @@ dialog, cancels the request without sending it to DeepSeek.
 - Skips non-DeepSeek models
 - Handles daylight-independent China Standard Time conversion
 - Fails closed during peak hours if the guard cannot complete
-- Uses JSON Unicode escapes so Windows PowerShell cannot corrupt Chinese text
+- Reads Hook input explicitly as UTF-8 so Windows code pages cannot corrupt it
+- Launches the interactive dialog on the user's default Windows desktop
+- Cancels automatically if the dialog is not answered within five minutes
+- Provides a `继续高峰：` text fallback when a dialog cannot be shown
 - Includes no API key, account data, or model credentials
 
 ## Requirements
@@ -68,11 +72,17 @@ The hook receives a JSON object containing the active model and prompt. It
 checks Beijing time before parsing the prompt:
 
 1. Off-peak: exit immediately and let the request proceed.
-2. Peak: check the model, show a confirmation dialog, and block on **No**.
-3. Failure during peak: fail closed and cancel the request.
+2. Peak: parse the UTF-8 payload, check the model, and show a confirmation dialog.
+3. Continue: allow the request with a short authorization note.
+4. Cancel, close, or timeout: cancel the request.
+5. Failure during peak: fail closed and cancel the request.
 
-The guard does not add `additionalContext`, so normal successful requests do
-not receive extra model tokens from the hook.
+Off-peak and canceled requests do not add `additionalContext`. Only an explicit
+Continue choice or the `继续高峰：` fallback adds a short authorization note.
+
+The dialog is launched by a local child process on the user's default Windows
+desktop. It does not call DeepSeek or create model charges. If the window cannot
+be created, the request still fails closed.
 
 ## Holiday calendar
 
@@ -95,6 +105,24 @@ $inputJson | powershell.exe -NoProfile -STA -ExecutionPolicy Bypass `
   -File .\scripts\guard.ps1 -ForcePeak -TestDecision Deny
 ```
 
+Test the interactive dialog and timeout behavior. Replace `2` with the desired
+number of seconds:
+
+```powershell
+$inputJson = '{"model":"deepseek-flash","prompt":"test"}'
+$inputJson | powershell.exe -NoProfile -STA -ExecutionPolicy Bypass `
+  -File .\scripts\guard.ps1 -ForcePeak -DialogTimeoutSeconds 2
+```
+
+Run the interactive test after installing the skill at
+`%USERPROFILE%\.codex\skills\deepseek-peak-guard`. Codex's Windows sandbox may
+prevent a child process in the cloned directory from creating a desktop window;
+the guard safely cancels in that case, while the `-TestDecision Deny` test still
+works normally.
+
+If the dialog cannot be shown, resend the full request with `继续高峰：` at the
+beginning. This path is only for explicit manual approval.
+
 During off-peak hours, the command below should exit with code `0` and produce
 no output:
 
@@ -109,6 +137,9 @@ $inputJson | powershell.exe -NoProfile -STA -ExecutionPolicy Bypass `
 Do not commit `%USERPROFILE%\.codex\config.toml`, API keys, auth files, session
 logs, or local backups. This repository's `.gitignore` excludes common examples,
 but always inspect staged files before publishing.
+
+Guard failures are fail-closed. Exception summaries without message contents are
+written to `%TEMP%\deepseek-peak-guard.log`.
 
 ## License
 
